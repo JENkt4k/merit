@@ -16,16 +16,21 @@ this bounded `if` shape.
 - I02 passes with reads in both arms and one observable owner destructor.
 - I03 passes with a proven non-retaining borrowed-parameter call in one arm
   and an ordinary helper function in the same v6 module.
+- A focused RM1 compatibility probe found and corrected module-wide v6
+  selection when an unrelated helper had an `if`. Preflight now selects v6
+  only when the local borrow and `if` belong to the same function; the
+  straight-line RM1 function remains v5.
 - I04-I08 reject before artifact publication. The focused test compares native
   and Python M5402/M5403 identities, primary spans, and note spans where
   those stable identities apply. I07's unknown call remains an M3004 oracle
   rejection and a native fail-closed 907; no M54xx identity is asserted for it.
   Two additional owner-write variants inside either arm also reject as M5402,
   preserving the conservative common-end rule.
-- `tests/project/test_rm2_native_v6_artifact.py` passes eleven focused cases;
+- `tests/project/test_rm2_native_v6_artifact.py` passes twelve focused cases;
   `tests/project/test_rm1_native_v5_artifact.py` passes two compatibility cases;
   `tests/project/test_bootstrap_local_loan_origin.py` passes its native proof
-  regression. `tests/project/test_rm2_fresh_stage_parity.py` passes (4m38s,
+  regression. `tests/project/test_rm2_fresh_stage_parity.py` passes on the
+  corrected final producer (4m35s,
   Windows): fresh isolated stages 0/1/2 agree on all accepted/rejected native
   observations, and each stage builds and runs I01-I03 through the public
   command with identical MIR/C/header bytes. Its external log is

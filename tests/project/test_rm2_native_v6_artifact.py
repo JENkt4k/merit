@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from merit.bootstrap.resolved_source_function_bundle import decode_native_project_artifact_transport
+from merit.bootstrap.resolved_source_function_bundle import LOCAL_LOAN_PROJECT_ARTIFACT_BUNDLE_VERSION
 from merit.compiler import Checker, CompileError, parse
 from merit.project.build import build, interpret
 from merit.project.loader import load_project
@@ -116,6 +117,27 @@ def native_compiler(tmp_path_factory: pytest.TempPathFactory) -> Path:
     )
     _, _, executable = build(load_project(manifest), root / "build" / "compiler")
     return executable
+
+
+def test_unrelated_helper_if_keeps_rm1_v5(tmp_path: Path, native_compiler: Path) -> None:
+    source = (
+        "module probe\nfn helper(value:i32)->i32 { if (value) { return 1; } return 0; } "
+        "fn main()->i32 { let x:i32=1; let r: borrow i32=borrow x; "
+        "print(r); return 0; }\n"
+    )
+    Checker(parse(source)).check()
+    project_root = tmp_path / "input"
+    (project_root / "src").mkdir(parents=True)
+    (project_root / "Merit.toml").write_text(
+        '[package]\nname = "probe"\nentry = "src/main.mrt"\n'
+        'sources = ["src/**/*.mrt"]\n', encoding="utf-8", newline="\n",
+    )
+    (project_root / "src/main.mrt").write_text(source, encoding="utf-8", newline="\n")
+    request = encode_loaded_project_request(load_project(project_root / "Merit.toml"))
+    result = subprocess.run([str(native_compiler)], input=request, capture_output=True)
+    assert result.returncode == 0, (result.returncode, result.stderr)
+    transport = decode_native_project_artifact_transport(int(line) for line in result.stdout.splitlines())
+    assert transport.version == LOCAL_LOAN_PROJECT_ARTIFACT_BUNDLE_VERSION
 
 
 @pytest.mark.parametrize(

@@ -174,6 +174,7 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
         // skip its complete balanced body so a future nested-function feature
         // cannot accidentally inflate the bundle header count.
         var function_count: i64 = 0;
+        var function_spans:Vec<i64>=vec_new<i64>(allocator,8);
         var scan: i64 = 0;
         while (scan < vec_len<Token>(tokens)) {
             let candidate: Token = vec_get<Token>(tokens, scan);
@@ -215,6 +216,9 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
                     }
                 }
                 if (end_found == 0) { return native_driver_unclosed_function_body_status(); }
+                let closing:Token=vec_get<Token>(tokens,checked_sub(next_scan,1));
+                vec_push<i64>(function_spans,token_start(candidate));
+                vec_push<i64>(function_spans,checked_add(token_start(closing),token_length(closing)));
                 scan = next_scan;
             } else {
                 scan = checked_add(scan, 1);
@@ -237,14 +241,38 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
             framing_index=checked_add(framing_index,1);
         }
         var any_if_loan:i32=0;
-        if(any_local_loan!=0){
-            var framing_statement_index:i64=0;
-            while(framing_statement_index<vec_len<StatementRecord>(framing_statements)){
-                let framing_statement:StatementRecord=vec_get<StatementRecord>(framing_statements,framing_statement_index);
-                if(statement_record_kind(framing_statement)==statement_record_if_kind()){any_if_loan=1;}
-                framing_statement_index=checked_add(framing_statement_index,1);
+        var span_index:i64=0;
+        while(span_index<function_count){
+            let function_start:i64=vec_get<i64>(function_spans,checked_mul(span_index,2));
+            let function_end:i64=vec_get<i64>(function_spans,checked_add(checked_mul(span_index,2),1));
+            var function_loan:i32=0;
+            var function_if:i32=0;
+            framing_index=0;
+            while(framing_index<vec_len<StatementOperand>(framing_operands)){
+                let operand:StatementOperand=vec_get<StatementOperand>(framing_operands,framing_index);
+                if(statement_operand_kind(operand)==statement_operand_local_borrow_mode_kind()){
+                    if(statement_operand_start(operand)>=function_start){
+                        if(statement_operand_start(operand)<function_end){function_loan=1;}
+                    }
+                }
+                framing_index=checked_add(framing_index,1);
             }
+            if(function_loan!=0){
+                var framing_statement_index:i64=0;
+                while(framing_statement_index<vec_len<StatementRecord>(framing_statements)){
+                    let statement:StatementRecord=vec_get<StatementRecord>(framing_statements,framing_statement_index);
+                    if(statement_record_kind(statement)==statement_record_if_kind()){
+                        if(statement_record_start(statement)>=function_start){
+                            if(statement_record_start(statement)<function_end){function_if=1;}
+                        }
+                    }
+                    framing_statement_index=checked_add(framing_statement_index,1);
+                }
+            }
+            if(function_loan!=0){if(function_if!=0){any_if_loan=1;}}
+            span_index=checked_add(span_index,1);
         }
+        drop(function_spans);
         drop(framing_operands);drop(framing_statements);
         if(any_if_loan!=0){
             if(artifact_mode==0){return native_driver_unproven_local_loan_status();}
