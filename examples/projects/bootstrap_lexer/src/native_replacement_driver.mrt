@@ -248,7 +248,6 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
         drop(framing_operands);drop(framing_statements);
         if(any_if_loan!=0){
             if(artifact_mode==0){return native_driver_unproven_local_loan_status();}
-            if(function_count!=1){return native_driver_unproven_local_loan_status();}
         }
         var header_status: i32 = 0;
         if(artifact_mode==0){
@@ -408,7 +407,9 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
                         if_statement_index=checked_add(if_statement_index,1);
                     }
                 }
-                if(has_if_loan!=any_if_loan){function_status=native_driver_unproven_local_loan_status();}
+                if(has_if_loan!=0){
+                    if(any_if_loan==0){function_status=native_driver_unproven_local_loan_status();}
+                }
                 let resolved_match_enum_id: i64 = -1;
                 if (function_status == 0) {
                 if (emitted_functions == 0) {
