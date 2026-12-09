@@ -753,20 +753,37 @@ fn sfr_local_loan_if_join(
     if(condition_index<0){return -2;}
     let condition:StatementOperand=vec_get<StatementOperand>(operands,condition_index);
     var condition_tokens:i64=0;
+    var condition_values:i64=0;
+    var condition_open:i64=0;
+    var condition_close:i64=0;
     var token_index:i64=0;
     while(token_index<vec_len<Token>(tokens)){
         let token:Token=vec_get<Token>(tokens,token_index);
         if(token_start(token)>=statement_operand_start(condition)){
             if(token_start(token)<checked_add(statement_operand_start(condition),statement_operand_length(condition))){
-                if(token_kind(token)!=token_identifier_kind()){
-                    if(token_kind(token)!=token_number_kind()){return -2;}
-                }
+                if(token_kind(token)==token_identifier_kind()){
+                    condition_values=checked_add(condition_values,1);
+                }else{if(token_kind(token)==token_number_kind()){
+                    condition_values=checked_add(condition_values,1);
+                }else{if(sfr_token_punctuation(source,token,token_open_paren_byte())!=0){
+                    condition_open=checked_add(condition_open,1);
+                }else{if(sfr_token_punctuation(source,token,token_close_paren_byte())!=0){
+                    condition_close=checked_add(condition_close,1);
+                }else{return -2;}}}}
                 condition_tokens=checked_add(condition_tokens,1);
             }
         }
         token_index=checked_add(token_index,1);
     }
-    if(condition_tokens!=1){return -2;}
+    if(condition_values!=1){return -2;}
+    if(condition_tokens==1){
+        if(condition_open!=0){return -2;}
+        if(condition_close!=0){return -2;}
+    }else{
+        if(condition_tokens!=3){return -2;}
+        if(condition_open!=1){return -2;}
+        if(condition_close!=1){return -2;}
+    }
     let opening_end:i64=checked_add(statement_record_start(branch),statement_record_length(branch));
     var depth:i64=0;
     var opening_found:i32=0;
@@ -982,8 +999,10 @@ pub fn check_source_local_loan_reference_uses_detailed(
             if(expression_index>=0){
                 let expression:StatementOperand=vec_get<StatementOperand>(operands,expression_index);
                 if(sfr_local_expression_has_call(source,tokens,statement_operand_start(expression),statement_operand_length(expression))!=0){
-                    if(kind!=statement_record_expression_kind()){
-                        return source_local_loan_reference_use_unknown_call_status();
+                    if(statement_index!=approved_if_index){
+                        if(kind!=statement_record_expression_kind()){
+                            return source_local_loan_reference_use_unknown_call_status();
+                        }
                     }
                 }
             }

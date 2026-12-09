@@ -1,0 +1,78 @@
+"""A bounded if loan must publish a complete native v6 project artifact."""
+
+from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import pytest
+
+from merit.bootstrap.resolved_source_function_bundle import decode_native_project_artifact_transport
+from merit.compiler import Checker, parse
+from merit.project.build import build, interpret
+from merit.project.loader import load_project
+from merit.project.project_request import encode_loaded_project_request
+from merit.project.replacement import build_replacement_project
+from merit.project.replacement_loader import load_replacement_project
+from merit.project.replacement_prepare import NativeReplacementDriver, prepare_replacement_artifacts
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PROJECT = ROOT / "examples/projects/bootstrap_lexer"
+@pytest.mark.parametrize("condition", [0, 1])
+def test_native_if_loan_v6_public_artifact_executes(tmp_path: Path, monkeypatch, condition: int) -> None:
+    source = (
+        f"module probe\nfn main()->i32 {{ var x:i32={condition}; "
+        "let r: borrow i32=borrow x; if (x) { print(r); } "
+        "x=2; print(x); return 0; }\n"
+    )
+    Checker(parse(source)).check()
+    compiler_root = tmp_path / "compiler"
+    shutil.copytree(PROJECT, compiler_root, ignore=shutil.ignore_patterns("build", ".merit"))
+    compiler_manifest = compiler_root / "Merit.toml"
+    compiler_manifest.write_text(
+        compiler_manifest.read_text(encoding="utf-8")
+        + '\n[executable]\nadapter = "stdin-string-i32"\nentry = "emit_native_project_artifacts"\n',
+        encoding="utf-8", newline="\n",
+    )
+    _, _, compiler = build(load_project(compiler_manifest), tmp_path / "build" / "compiler")
+    project_root = tmp_path / "input"
+    (project_root / "src").mkdir(parents=True)
+    (project_root / "Merit.toml").write_text(
+        '[package]\nname = "probe"\nentry = "src/main.mrt"\n'
+        'sources = ["src/**/*.mrt"]\n', encoding="utf-8", newline="\n",
+    )
+    (project_root / "src/main.mrt").write_text(source, encoding="utf-8", newline="\n")
+    project = load_project(project_root / "Merit.toml")
+    request = encode_loaded_project_request(project)
+    result = subprocess.run([str(compiler)], input=request, capture_output=True)
+    assert result.returncode == 0, (result.returncode, result.stderr.decode(errors="replace"))
+    transport = decode_native_project_artifact_transport(int(line) for line in result.stdout.splitlines())
+    assert transport.version == 6
+    mir = json.loads(transport.canonical_mir_bytes)
+    assert mir["schema"] == "bootstrap-mir-v3"
+    assert mir["functions"][0]["local_loan_effects"][-1]["join_block_id"] >= 0
+    generated = tmp_path / "generated.c"
+    generated.write_bytes(transport.c_source_bytes)
+    cc = os.environ.get("CC") or shutil.which("gcc") or shutil.which("cc")
+    assert cc is not None
+    env = os.environ.copy()
+    env["PATH"] = str(Path(cc).parent) + os.pathsep + env.get("PATH", "")
+    env["TEMP"] = env["TMP"] = str(tmp_path)
+    executable = tmp_path / "generated-program.exe"
+    compiled = subprocess.run([cc, "-std=c11", str(generated), "-o", str(executable)],
+                              capture_output=True, env=env)
+    assert compiled.returncode == 0, compiled.stderr.decode(errors="replace")
+    native_output = subprocess.run([str(executable)], check=True, capture_output=True, env=env).stdout.decode()
+    expected = f"{condition}\n2\n" if condition else "2\n"
+    assert native_output.replace("\r\n", "\n") == interpret(project) == expected
+    replacement = load_replacement_project(project_root / "Merit.toml")
+    prepared = prepare_replacement_artifacts(replacement, NativeReplacementDriver(compiler))
+    assert json.loads(prepared.manifest_path.read_text(encoding="utf-8"))["producer_protocol"] == (
+        "merit-project-request-v1/resolved-source-function-bundle-v6"
+    )
+    monkeypatch.setenv("PATH", env["PATH"])
+    monkeypatch.setenv("TEMP", env["TEMP"])
+    monkeypatch.setenv("TMP", env["TMP"])
+    public = build_replacement_project(replacement, tmp_path / "public-build" / "program")
+    assert subprocess.run([str(public.executable)], check=True, capture_output=True, env=env).stdout.decode().replace("\r\n", "\n") == native_output.replace("\r\n", "\n")
