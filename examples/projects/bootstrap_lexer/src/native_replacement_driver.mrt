@@ -128,17 +128,6 @@ fn native_driver_prove_function_local_loans(
     }
     drop(loan_ownership);drop(loan_types);
     if(status!=0){return native_driver_unproven_local_loan_status();}
-    // The join proof alone does not authorize v5's straight-line writer.
-    // Retain the publication guard until native MIR v3 and bundle v6 emission
-    // are connected and validated together.
-    var statement_index:i64=0;
-    while(statement_index<vec_len<StatementRecord>(statements)){
-        let statement:StatementRecord=vec_get<StatementRecord>(statements,statement_index);
-        if(statement_record_kind(statement)==statement_record_if_kind()){
-            return native_driver_unproven_local_loan_status();
-        }
-        statement_index=checked_add(statement_index,1);
-    }
     return 0;
 }
 
@@ -185,6 +174,7 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
         // skip its complete balanced body so a future nested-function feature
         // cannot accidentally inflate the bundle header count.
         var function_count: i64 = 0;
+        var function_spans:Vec<i64>=vec_new<i64>(allocator,8);
         var scan: i64 = 0;
         while (scan < vec_len<Token>(tokens)) {
             let candidate: Token = vec_get<Token>(tokens, scan);
@@ -226,6 +216,9 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
                     }
                 }
                 if (end_found == 0) { return native_driver_unclosed_function_body_status(); }
+                let closing:Token=vec_get<Token>(tokens,checked_sub(next_scan,1));
+                vec_push<i64>(function_spans,token_start(candidate));
+                vec_push<i64>(function_spans,checked_add(token_start(closing),token_length(closing)));
                 scan = next_scan;
             } else {
                 scan = checked_add(scan, 1);
@@ -247,13 +240,53 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
             }
             framing_index=checked_add(framing_index,1);
         }
+        var any_if_loan:i32=0;
+        var span_index:i64=0;
+        while(span_index<function_count){
+            let function_start:i64=vec_get<i64>(function_spans,checked_mul(span_index,2));
+            let function_end:i64=vec_get<i64>(function_spans,checked_add(checked_mul(span_index,2),1));
+            var function_loan:i32=0;
+            var function_if:i32=0;
+            framing_index=0;
+            while(framing_index<vec_len<StatementOperand>(framing_operands)){
+                let operand:StatementOperand=vec_get<StatementOperand>(framing_operands,framing_index);
+                if(statement_operand_kind(operand)==statement_operand_local_borrow_mode_kind()){
+                    if(statement_operand_start(operand)>=function_start){
+                        if(statement_operand_start(operand)<function_end){function_loan=1;}
+                    }
+                }
+                framing_index=checked_add(framing_index,1);
+            }
+            if(function_loan!=0){
+                var framing_statement_index:i64=0;
+                while(framing_statement_index<vec_len<StatementRecord>(framing_statements)){
+                    let statement:StatementRecord=vec_get<StatementRecord>(framing_statements,framing_statement_index);
+                    if(statement_record_kind(statement)==statement_record_if_kind()){
+                        if(statement_record_start(statement)>=function_start){
+                            if(statement_record_start(statement)<function_end){function_if=1;}
+                        }
+                    }
+                    framing_statement_index=checked_add(framing_statement_index,1);
+                }
+            }
+            if(function_loan!=0){if(function_if!=0){any_if_loan=1;}}
+            span_index=checked_add(span_index,1);
+        }
+        drop(function_spans);
         drop(framing_operands);drop(framing_statements);
+        if(any_if_loan!=0){
+            if(artifact_mode==0){return native_driver_unproven_local_loan_status();}
+        }
         var header_status: i32 = 0;
         if(artifact_mode==0){
             header_status=print_resolved_source_function_project_bundle_header(function_count);
         }else{
             if(any_local_loan!=0){
-                header_status=print_resolved_source_function_local_loan_project_artifact_bundle_header(0);
+                if(any_if_loan!=0){
+                    header_status=print_resolved_source_function_if_loan_project_artifact_bundle_header(0);
+                }else{
+                    header_status=print_resolved_source_function_local_loan_project_artifact_bundle_header(0);
+                }
             }else{
                 header_status=print_resolved_source_function_project_artifact_bundle_header(0);
             }
@@ -392,6 +425,18 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
                 }
                 if(has_local_loan!=0){
                     if(any_local_loan==0){function_status=native_driver_unproven_local_loan_status();}
+                }
+                var has_if_loan:i32=0;
+                if(has_local_loan!=0){
+                    var if_statement_index:i64=0;
+                    while(if_statement_index<vec_len<StatementRecord>(statements)){
+                        let if_statement:StatementRecord=vec_get<StatementRecord>(statements,if_statement_index);
+                        if(statement_record_kind(if_statement)==statement_record_if_kind()){has_if_loan=1;}
+                        if_statement_index=checked_add(if_statement_index,1);
+                    }
+                }
+                if(has_if_loan!=0){
+                    if(any_if_loan==0){function_status=native_driver_unproven_local_loan_status();}
                 }
                 let resolved_match_enum_id: i64 = -1;
                 if (function_status == 0) {
@@ -985,12 +1030,19 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
                             } else {
                                 var canonical_status:i32=0;
                                 if(has_local_loan!=0){
-                                    canonical_status=materialize_sourced_cfg_canonical_mir_local_borrow(
+                                    if(has_if_loan!=0){
+                                        canonical_status=materialize_sourced_cfg_canonical_mir_if_loan(
+                                            source,"_",body,contracts,contract_locals,ownership,
+                                            ownership_records,sources,cfg,placements,required,
+                                            capabilities,type_descriptors,numeric_type_descriptors,
+                                            statements,loan_origins,loan_uses,loan_ends,canonical_function
+                                        );
+                                    }else{canonical_status=materialize_sourced_cfg_canonical_mir_local_borrow(
                                         source,"_",body,contracts,contract_locals,ownership,
                                         ownership_records,sources,cfg,placements,required,
                                         capabilities,type_descriptors,numeric_type_descriptors,
                                         statements,loan_origins,loan_uses,loan_ends,canonical_function
-                                    );
+                                    );}
                                 }else{
                                     canonical_status=materialize_sourced_cfg_canonical_mir(
                                         source,"_",body,contracts,contract_locals,ownership,
@@ -1004,9 +1056,13 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
                                 } else {
                                     var append_status:i32=0;
                                     if(has_local_loan!=0){
-                                        append_status=canonical_mir_append_project_function_local_borrow(
+                                        if(has_if_loan!=0){
+                                            append_status=canonical_mir_append_project_function_if_loan(
+                                                canonical_function,emitted_functions,allocator,canonical_project
+                                            );
+                                        }else{append_status=canonical_mir_append_project_function_local_borrow(
                                             canonical_function,emitted_functions,allocator,canonical_project
-                                        );
+                                        );}
                                     }else{
                                         append_status=canonical_mir_append_project_function(
                                             canonical_function,emitted_functions,allocator,canonical_project
@@ -1194,10 +1250,15 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
         var canonical_finish_status:i32=0;
         if(destructor_index==0){
             if(any_local_loan!=0){
-                canonical_finish_status=canonical_mir_finish_project_source_local_borrow(
+                if(any_if_loan!=0){
+                    canonical_finish_status=canonical_mir_finish_project_source_if_loan(
+                        source,token_start(module_token),token_length(module_token),
+                        emitted_functions,canonical_project
+                    );
+                }else{canonical_finish_status=canonical_mir_finish_project_source_local_borrow(
                     source,token_start(module_token),token_length(module_token),
                     emitted_functions,canonical_project
-                );
+                );}
             }else{
                 canonical_finish_status=canonical_mir_finish_project_source(
                     source,token_start(module_token),token_length(module_token),
@@ -1209,10 +1270,15 @@ fn native_driver_emit(source_text:String,artifact_mode:i32)->i32 {
             }
         }else{
             if(any_local_loan!=0){
-                canonical_finish_status=canonical_mir_finish_project_source_with_destructors_local_borrow(
+                if(any_if_loan!=0){
+                    canonical_finish_status=canonical_mir_finish_project_source_with_destructors_if_loan(
+                        source,token_start(module_token),token_length(module_token),
+                        emitted_functions,canonical_project,destructor_index,destructor_items,complete_project
+                    );
+                }else{canonical_finish_status=canonical_mir_finish_project_source_with_destructors_local_borrow(
                     source,token_start(module_token),token_length(module_token),
                     emitted_functions,canonical_project,destructor_index,destructor_items,complete_project
-                );
+                );}
             }else{
                 canonical_finish_status=canonical_mir_finish_project_source_with_destructors(
                     source,token_start(module_token),token_length(module_token),

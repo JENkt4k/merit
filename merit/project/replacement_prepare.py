@@ -51,6 +51,7 @@ _LOCAL_LOAN_DIAGNOSTIC_MAGIC = 1296843847  # MLDG, native diagnostic framing.
 _LOCAL_LOAN_DIAGNOSTIC_VERSION = 1
 _LOCAL_LOAN_DIAGNOSTIC_MESSAGES = {
     (5402, 1): "conflicting live local loan",
+    (5403, 4): "local borrow control flow is not yet supported",
     (5404, 2): "local reference cannot escape through return",
     (5404, 3): "local reference cannot be stored in an aggregate",
 }
@@ -88,7 +89,10 @@ def _native_local_loan_failure(payload: bytes, request: bytes) -> ReplacementLoc
         rows = [int(line) for line in payload.splitlines()]
     except ValueError:
         return None
-    if len(rows) != 11 or rows[:3] != [1297236550, LOCAL_LOAN_PROJECT_ARTIFACT_BUNDLE_VERSION, 0]:
+    if len(rows) != 11 or rows[:2] not in (
+        [1297236550, LOCAL_LOAN_PROJECT_ARTIFACT_BUNDLE_VERSION],
+        [1297236550, IF_LOAN_PROJECT_ARTIFACT_BUNDLE_VERSION],
+    ) or rows[2] != 0:
         return None
     if rows[3:5] != [_LOCAL_LOAN_DIAGNOSTIC_MAGIC, _LOCAL_LOAN_DIAGNOSTIC_VERSION]:
         return None
