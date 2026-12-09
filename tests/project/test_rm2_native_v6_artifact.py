@@ -123,11 +123,16 @@ def native_compiler(tmp_path_factory: pytest.TempPathFactory) -> Path:
     [
         ("if (c) { x=2; } print(r);", "M5402"),
         ("if (c) { drop(x); } print(r);", "M5402"),
+        ("if (c) { print(r); x=2; }", "M5402"),
+        ("if (c) { print(r); } else { x=2; }", "M5402"),
         ("if (c) { return r; } print(r);", "M5403"),
         ("if (c) { unknown(r); } print(r);", "M3004"),
         ("if (c) { print(r); } while (c) { print(r); }", "M5403"),
     ],
-    ids=["write-before-use", "drop-before-use", "escape", "unknown-call", "loop-after-join"],
+    ids=[
+        "write-before-use", "drop-before-use", "write-after-arm-use",
+        "write-in-other-arm", "escape", "unknown-call", "loop-after-join",
+    ],
 )
 def test_native_if_loan_rejection_precedes_artifact_publication(
     tmp_path: Path, native_compiler: Path, body: str, code: str,

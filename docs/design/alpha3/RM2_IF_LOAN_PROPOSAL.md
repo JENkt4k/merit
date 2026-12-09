@@ -3,7 +3,7 @@
 **State:** The bounded design was approved for implementation. PR #145 merged
 the Python checker/interpreter/C path, HIR/MIR v3 and native v6 readers, and a
 conservative native source proof. The continuation branch adds the native v6
-producer. RM2 is not closed until fresh-stage and broad qualification pass.
+producer. RM2 is not closed until broad qualification passes.
 The [RM1 contract](LOCAL_BORROW_CONTRACT.md) remains authoritative outside
 this bounded `if` shape.
 
@@ -20,7 +20,9 @@ this bounded `if` shape.
   and Python M5402/M5403 identities, primary spans, and note spans where
   those stable identities apply. I07's unknown call remains an M3004 oracle
   rejection and a native fail-closed 907; no M54xx identity is asserted for it.
-- `tests/project/test_rm2_native_v6_artifact.py` passes nine focused cases;
+  Two additional owner-write variants inside either arm also reject as M5402,
+  preserving the conservative common-end rule.
+- `tests/project/test_rm2_native_v6_artifact.py` passes eleven focused cases;
   `tests/project/test_rm1_native_v5_artifact.py` passes two compatibility cases;
   `tests/project/test_bootstrap_local_loan_origin.py` passes its native proof
   regression. `tests/project/test_rm2_fresh_stage_parity.py` passes (4m38s,
@@ -31,7 +33,8 @@ this bounded `if` shape.
   (107 tests); focused Python execution, source-artifact, and compatibility
   tests pass (51 tests); the RM2 checker/HIR/MIR contract tests pass (24 tests).
   Subsystem, self-hosting, full Windows, and Linux gates remain unverified on
-  this continuation branch.
+  this continuation branch. The existing native v4 public artifact entry test
+  also passes (one test).
 
 The remainder of this document records the original design proposal and its
 representation rationale. References below to "proposed" or "later" describe
