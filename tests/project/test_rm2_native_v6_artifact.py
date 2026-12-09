@@ -163,3 +163,13 @@ def test_native_if_loan_rejection_precedes_artifact_publication(
             diagnostic.primary.end_line, diagnostic.primary.end_column,
         ) == (primary.line, primary.column, primary.end_line, primary.end_column)
         assert len(diagnostic.notes) == len(caught.value.notes)
+        for (_, native_note), oracle_note in zip(diagnostic.notes, caught.value.notes):
+            expected_note = oracle_note.span
+            assert expected_note is not None
+            assert (
+                native_note.line, native_note.column,
+                native_note.end_line, native_note.end_column,
+            ) == (
+                expected_note.line, expected_note.column,
+                expected_note.end_line, expected_note.end_column,
+            )

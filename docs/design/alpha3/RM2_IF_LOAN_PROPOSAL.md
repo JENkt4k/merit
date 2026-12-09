@@ -17,7 +17,7 @@ this bounded `if` shape.
 - I03 passes with a proven non-retaining borrowed-parameter call in one arm
   and an ordinary helper function in the same v6 module.
 - I04-I08 reject before artifact publication. The focused test compares native
-  and Python M5402/M5403 identities, primary spans, and note counts where
+  and Python M5402/M5403 identities, primary spans, and note spans where
   those stable identities apply. I07's unknown call remains an M3004 oracle
   rejection and a native fail-closed 907; no M54xx identity is asserted for it.
 - `tests/project/test_rm2_native_v6_artifact.py` passes nine focused cases;
@@ -27,8 +27,11 @@ this bounded `if` shape.
   Windows): fresh isolated stages 0/1/2 agree on all accepted/rejected native
   observations, and each stage builds and runs I01-I03 through the public
   command with identical MIR/C/header bytes. Its external log is
-  `D:\Temp\merit-tests\rm2-fresh-stage.log`. Subsystem, self-hosting, full
-  Windows, and Linux gates remain unverified on this continuation branch.
+  `D:\Temp\merit-tests\rm2-fresh-stage.log`. The canonical fast gate passes
+  (107 tests); focused Python execution, source-artifact, and compatibility
+  tests pass (51 tests); the RM2 checker/HIR/MIR contract tests pass (24 tests).
+  Subsystem, self-hosting, full Windows, and Linux gates remain unverified on
+  this continuation branch.
 
 The remainder of this document records the original design proposal and its
 representation rationale. References below to "proposed" or "later" describe
