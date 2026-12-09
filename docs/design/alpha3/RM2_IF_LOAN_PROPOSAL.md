@@ -35,7 +35,9 @@ this bounded `if` shape.
   observations, and each stage builds and runs I01-I03 through the public
   command with identical MIR/C/header bytes. Its external log is
   `D:\Temp\merit-tests\rm2-fresh-stage.log`. The canonical fast gate passes
-  (107 tests); focused Python execution, source-artifact, and compatibility
+  (107 tests), and the canonical short PR gate passes (141 tests plus the
+  212-test reference corpus and 23 same-source convergence tests, 2m27s);
+  focused Python execution, source-artifact, and compatibility
   tests pass (51 tests); the RM2 checker/HIR/MIR contract tests pass (24 tests).
   Subsystem, self-hosting, full Windows, and Linux gates remain unverified on
   this continuation branch. The existing native v4 public artifact entry test
