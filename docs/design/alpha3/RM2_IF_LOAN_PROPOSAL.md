@@ -1,8 +1,34 @@
 # RM2 proposal: immutable local loans across one `if` join
 
-**State:** Design proposal for review after RM1 merged in PR #142. This file
-does not freeze semantics, authorize compiler changes, or extend RM1. The
-existing [RM1 contract](LOCAL_BORROW_CONTRACT.md) remains authoritative.
+**State:** The bounded design was approved for implementation. PR #145 merged
+the Python checker/interpreter/C path, HIR/MIR v3 and native v6 readers, and a
+conservative native source proof. The continuation branch adds the native v6
+producer. RM2 is not closed until fresh-stage and broad qualification pass.
+The [RM1 contract](LOCAL_BORROW_CONTRACT.md) remains authoritative outside
+this bounded `if` shape.
+
+## Implementation checkpoint (2026-12-09)
+
+- I01 passes through the public Merit-native v6 project interface for both
+  true and false conditions. The generated C executes and matches the Python
+  interpreter. The existing grammar requires `if (x)` for the local `i32`
+  condition in this probe; `if x {` is parsed ambiguously as a struct literal.
+- I02 passes with reads in both arms and one observable owner destructor.
+- I03 passes with a proven non-retaining borrowed-parameter call in one arm
+  and an ordinary helper function in the same v6 module.
+- I04-I08 reject before artifact publication. The focused test compares native
+  and Python M5402/M5403 identities, primary spans, and note counts where
+  those stable identities apply. I07's unknown call remains an M3004 oracle
+  rejection and a native fail-closed 907; no M54xx identity is asserted for it.
+- `tests/project/test_rm2_native_v6_artifact.py` passes nine focused cases;
+  `tests/project/test_rm1_native_v5_artifact.py` passes two compatibility cases;
+  `tests/project/test_bootstrap_local_loan_origin.py` passes its native proof
+  regression. Fresh stages, subsystem, self-hosting, full Windows, and Linux
+  gates remain unverified on this continuation branch.
+
+The remainder of this document records the original design proposal and its
+representation rationale. References below to "proposed" or "later" describe
+the pre-implementation review, not the current producer status.
 
 ## Why this slice
 
