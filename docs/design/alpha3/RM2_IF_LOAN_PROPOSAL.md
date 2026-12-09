@@ -23,8 +23,12 @@ this bounded `if` shape.
 - `tests/project/test_rm2_native_v6_artifact.py` passes nine focused cases;
   `tests/project/test_rm1_native_v5_artifact.py` passes two compatibility cases;
   `tests/project/test_bootstrap_local_loan_origin.py` passes its native proof
-  regression. Fresh stages, subsystem, self-hosting, full Windows, and Linux
-  gates remain unverified on this continuation branch.
+  regression. `tests/project/test_rm2_fresh_stage_parity.py` passes (4m38s,
+  Windows): fresh isolated stages 0/1/2 agree on all accepted/rejected native
+  observations, and each stage builds and runs I01-I03 through the public
+  command with identical MIR/C/header bytes. Its external log is
+  `D:\Temp\merit-tests\rm2-fresh-stage.log`. Subsystem, self-hosting, full
+  Windows, and Linux gates remain unverified on this continuation branch.
 
 The remainder of this document records the original design proposal and its
 representation rationale. References below to "proposed" or "later" describe
