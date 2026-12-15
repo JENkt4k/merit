@@ -1,8 +1,72 @@
 # RM2 proposal: immutable local loans across one `if` join
 
-**State:** Design proposal for review after RM1 merged in PR #142. This file
-does not freeze semantics, authorize compiler changes, or extend RM1. The
-existing [RM1 contract](LOCAL_BORROW_CONTRACT.md) remains authoritative.
+**State:** The bounded design was approved for implementation. PR #145 merged
+the Python checker/interpreter/C path, HIR/MIR v3 and native v6 readers, and a
+conservative native source proof. The continuation branch adds the native v6
+producer. RM2 is not closed until broad qualification passes.
+The [RM1 contract](LOCAL_BORROW_CONTRACT.md) remains authoritative outside
+this bounded `if` shape.
+
+## Implementation checkpoint (2026-12-09)
+
+- I01 passes through the public Merit-native v6 project interface for both
+  true and false conditions. The generated C executes and matches the Python
+  interpreter. The existing grammar requires `if (x)` for the local `i32`
+  condition in this probe; `if x {` is parsed ambiguously as a struct literal.
+- I02 passes with reads in both arms and one observable owner destructor.
+- I03 passes with a proven non-retaining borrowed-parameter call in one arm
+  and an ordinary helper function in the same v6 module.
+- A focused RM1 compatibility probe found and corrected module-wide v6
+  selection when an unrelated helper had an `if`. Preflight now selects v6
+  only when the local borrow and `if` belong to the same function; the
+  straight-line RM1 function remains v5.
+- I04-I08 reject before artifact publication. The focused test compares native
+  and Python M5402/M5403 identities, primary spans, and note spans where
+  those stable identities apply. I07's unknown call remains an M3004 oracle
+  rejection and a native fail-closed 907; no M54xx identity is asserted for it.
+  Two additional owner-write variants inside either arm also reject as M5402,
+  preserving the conservative common-end rule.
+- `tests/project/test_rm2_native_v6_artifact.py` passes twelve focused cases;
+  `tests/project/test_rm1_native_v5_artifact.py` passes two compatibility cases;
+  `tests/project/test_bootstrap_local_loan_origin.py` passes its native proof
+  regression. `tests/project/test_rm2_fresh_stage_parity.py` passes on the
+  corrected final producer (4m35s,
+  Windows): fresh isolated stages 0/1/2 agree on all accepted/rejected native
+  observations, and each stage builds and runs I01-I03 through the public
+  command with identical MIR/C/header bytes. Its external log is
+  `D:\Temp\merit-tests\rm2-fresh-stage.log`. The canonical fast gate passes
+  (107 tests), and the canonical short PR gate passes (141 tests plus the
+  212-test reference corpus and 23 same-source convergence tests, 2m27s);
+  focused Python execution, source-artifact, and compatibility
+  tests pass (51 tests); the RM2 checker/HIR/MIR contract tests pass (24 tests).
+  Subsystem, self-hosting, full Windows, and Linux gates remain unverified on
+  this continuation branch. The existing native v4 public artifact entry test
+  also passes (one test).
+- An isolated comparison built the merged PR #145 compiler and the continuation
+  compiler from their respective source trees. The same Alpha.2 v4 request
+  produced byte-identical transport (SHA-256
+  `7c8abf2c5f3dc0b5c456f1a8c07861991f8c021c2cc68f73e473eef0b5c90aba`);
+  a straight-line RM1 v5 request was also byte-identical (SHA-256
+  `c0a8baa7ee37a2ee757b6e58b478f4b4336ca753fda8e27e70ef93807f428879`).
+  The external log is `D:\Temp\merit-tests\rm2-legacy-byte-compare.log`.
+
+## Bounded semantic-coherence check
+
+| Boundary | Finding on this implementation |
+| --- | --- |
+| Origin and loan identity | One proven pre-branch local reference retains its source binding and owner identity in v3 effects. Strict decode checks create/use/end ordering and the common join. No issue in the tested shape. |
+| Access and owner authority | Reads in either arm do not transfer destruction authority. Owner writes or drops in either live arm reject as M5402, including after an arm's local final use. No issue in the tested shape. |
+| Cleanup | I02's two arms converge before one explicit owner drop and one destructor trace. Reference bindings have no independent destructor. No issue in the tested shape. |
+| Framing and compatibility | New semantics require HIR/MIR v3 and bundle v6; v2/v5 readers reject join effects. An unrelated helper `if` originally selected v6 for an RM1 straight-line loan; the function-span preflight repair restores v5 and is covered by a regression. Representative v4/v5 bytes match the merged baseline. |
+| Diagnostic/unsupported flow | I04-I08 fail before artifact publication. M5402/M5403 spans and creation notes match the Python oracle where defined. Unknown calls and loops remain fail closed. General control-flow loans remain deferred. |
+
+No confirmed soundness blocker or Alpha.2 compatibility defect remains in the
+focused matrix. Broad platform qualification is still required before RM2
+closure or merge review.
+
+The remainder of this document records the original design proposal and its
+representation rationale. References below to "proposed" or "later" describe
+the pre-implementation review, not the current producer status.
 
 ## Why this slice
 
