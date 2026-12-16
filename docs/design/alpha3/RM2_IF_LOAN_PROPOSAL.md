@@ -2,8 +2,10 @@
 
 **State:** The bounded design was approved for implementation. PR #145 merged
 the Python checker/interpreter/C path, HIR/MIR v3 and native v6 readers, and a
-conservative native source proof. The continuation branch adds the native v6
-producer. RM2 is not closed until broad qualification passes.
+conservative native source proof. PR #146 merged the native v6 producer at
+`8e0c118` before qualification was complete. Local Windows and WSL qualification
+has now passed on that unchanged code tree. Clean hosted full-gate qualification
+remains the final RM2 closure check.
 The [RM1 contract](LOCAL_BORROW_CONTRACT.md) remains authoritative outside
 this bounded `if` shape.
 
@@ -49,6 +51,33 @@ this bounded `if` shape.
   a straight-line RM1 v5 request was also byte-identical (SHA-256
   `c0a8baa7ee37a2ee757b6e58b478f4b4336ca753fda8e27e70ef93807f428879`).
   The external log is `D:\Temp\merit-tests\rm2-legacy-byte-compare.log`.
+
+## Post-merge qualification (2026-12-16)
+
+All local results below used the unchanged RM2 code at merge commit `8e0c118`.
+The logs are outside the repository under `D:\Temp\merit-tests`.
+
+| Gate | Platform and command | Result | External log |
+| --- | --- | --- | --- |
+| Subsystem | Windows, `.venv\Scripts\python.exe scripts\gate.py subsystem --durations 50` | 1,004 passed; 2h35m50s | `rm2-subsystem-main-8e0c118.log` |
+| Self-hosting | Windows, `.venv\Scripts\python.exe scripts\gate.py self-hosting` | Fresh stages and 10/10 acceptance projects passed; 13m33s | `rm2-self-hosting-main-8e0c118.log` |
+| Full | Windows, `.venv\Scripts\python.exe scripts\gate.py full --durations 50` | 1,922 pytest tests, 11 M7 tests, and 10/10 acceptance projects passed; 3h41m11s | `rm2-full-main-8e0c118-corrected-env.log` |
+| Fast | WSL Ubuntu, `PYTEST_ADDOPTS=--capture=sys .venv-wsl/bin/python scripts/gate.py fast` | 107 passed; 11.87s | `rm2-linux-fast-main-8e0c118-syscapture.log` |
+| Full | WSL Ubuntu, `PYTEST_ADDOPTS=--capture=sys .venv-wsl/bin/python scripts/gate.py full --durations 50` | 1,921 passed, 1 skipped; 11 M7 tests and 10/10 acceptance projects passed; 6h49m12s | `rm2-linux-full-main-8e0c118.log` |
+
+The Windows full gate's first launch omitted `.venv\Scripts` from `PATH`, so
+the modernization defect-matrix test could not find the installed `merit.exe`.
+That single test passed with the corrected environment before the full rerun.
+The WSL fast gate initially stopped before collection because pytest's default
+file-descriptor capture failed on the mounted D-drive temporary directory.
+`PYTEST_ADDOPTS=--capture=sys` allowed the fast and full gates to execute with
+the same test selection and all temporary files on D. These were launch and
+filesystem issues, not RM2 semantic failures. The WSL full run used Python
+3.14.4; Windows used Python 3.13.15.
+
+The deliberate [hosted full workflow](https://github.com/JENkt4k/merit/actions/runs/49823138260)
+was dispatched against merged `main` for clean Ubuntu/Windows Python 3.11
+qualification. Its result remains to be verified before RM2 closure.
 
 ## Bounded semantic-coherence check
 
