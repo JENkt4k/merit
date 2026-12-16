@@ -4,8 +4,8 @@
 the Python checker/interpreter/C path, HIR/MIR v3 and native v6 readers, and a
 conservative native source proof. PR #146 merged the native v6 producer at
 `8e0c118` before qualification was complete. Local Windows and WSL qualification
-has now passed on that unchanged code tree. Clean hosted full-gate qualification
-remains the final RM2 closure check.
+and the clean hosted Ubuntu/Windows full workflow have since passed on that
+unchanged code tree. The bounded RM2 implementation is qualified.
 The [RM1 contract](LOCAL_BORROW_CONTRACT.md) remains authoritative outside
 this bounded `if` shape.
 
@@ -41,9 +41,9 @@ this bounded `if` shape.
   212-test reference corpus and 23 same-source convergence tests, 2m27s);
   focused Python execution, source-artifact, and compatibility
   tests pass (51 tests); the RM2 checker/HIR/MIR contract tests pass (24 tests).
-  Subsystem, self-hosting, full Windows, and Linux gates remain unverified on
-  this continuation branch. The existing native v4 public artifact entry test
-  also passes (one test).
+  At this checkpoint, subsystem, self-hosting, full Windows, and Linux gates
+  remained unverified on the continuation branch. The existing native v4
+  public artifact entry test also passed (one test).
 - An isolated comparison built the merged PR #145 compiler and the continuation
   compiler from their respective source trees. The same Alpha.2 v4 request
   produced byte-identical transport (SHA-256
@@ -76,8 +76,12 @@ filesystem issues, not RM2 semantic failures. The WSL full run used Python
 3.14.4; Windows used Python 3.13.15.
 
 The deliberate [hosted full workflow](https://github.com/JENkt4k/merit/actions/runs/49823138260)
-was dispatched against merged `main` for clean Ubuntu/Windows Python 3.11
-qualification. Its result remains to be verified before RM2 closure.
+completed successfully against merged `main` with Python 3.11. Ubuntu full
+pytest, four bootstrap-bundle shards, four project shards, destructor artifacts,
+full acceptance, and the aggregate Ubuntu full gate passed. Windows full
+pytest, full acceptance, and the aggregate native Windows full gate passed.
+The documentation changes in the qualification PR do not alter compiler code,
+tests, or gate selection; the hosted run validates its unchanged source tree.
 
 ## Bounded semantic-coherence check
 
@@ -90,8 +94,8 @@ qualification. Its result remains to be verified before RM2 closure.
 | Diagnostic/unsupported flow | I04-I08 fail before artifact publication. M5402/M5403 spans and creation notes match the Python oracle where defined. Unknown calls and loops remain fail closed. General control-flow loans remain deferred. |
 
 No confirmed soundness blocker or Alpha.2 compatibility defect remains in the
-focused matrix. Broad platform qualification is still required before RM2
-closure or merge review.
+focused matrix or final qualification. RM2's bounded implementation is ready
+for manual merge review of the evidence closure.
 
 The remainder of this document records the original design proposal and its
 representation rationale. References below to "proposed" or "later" describe

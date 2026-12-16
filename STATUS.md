@@ -94,6 +94,15 @@ tree Windows subsystem and self-hosting gates and hosted Ubuntu/Windows full
 gates passed. `RM1_IMPLEMENTATION.md` records exact evidence. R4-R8 and wider
 borrow relationships remain deferred.
 
+RM2's bounded immutable local borrow across one `if` join is implemented in
+PRs #145 and #146. The accepted branch/join cases and fail-closed rejections
+have Python-oracle, Merit-native public artifact, and fresh-stage parity.
+Final-tree Windows subsystem, self-hosting, and full gates passed; WSL Ubuntu
+full and clean hosted Ubuntu/Windows full gates also passed. The
+[RM2 evidence ledger](docs/design/alpha3/RM2_IF_LOAN_PROPOSAL.md) records the
+versioned v3/v6 representation, compatibility audit, commands, and results.
+General control-flow loans and R4-R8 remain deferred.
+
 ## Documentation
 
 A user-facing programming manual lives under `docs/manual/`. It is distinct from bootstrap/compiler-status documentation and should track stable public semantics. Significant examples should remain executable or point to repository examples already covered by the gate so documentation drift is detectable.
