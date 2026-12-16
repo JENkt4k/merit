@@ -73,6 +73,10 @@ rather than implicit Alpha.2 or RM1 scope.
 The separate Alpha.3 RM0 design milestone closed in PR #140 and is tracked in
 `ALPHA3_RESOURCE_MODEL.md`. Its approved first slice closed as RM1 in PR #142;
 `RM1_IMPLEMENTATION.md` records the implementation and qualification evidence.
+The next bounded slice, RM2's immutable local loan across a single `if` join,
+is implemented and qualified in PRs #145 and #146; its precise scope and gate
+evidence are in `docs/design/alpha3/RM2_IF_LOAN_PROPOSAL.md`. Broader
+control-flow loans remain a separate future decision.
 `docs/design/MEMORY_RESOURCE_MODEL.md` remains a proposal for deferred work,
 not authorization for the next feature.
 

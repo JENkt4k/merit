@@ -2,8 +2,10 @@
 
 **State:** The bounded design was approved for implementation. PR #145 merged
 the Python checker/interpreter/C path, HIR/MIR v3 and native v6 readers, and a
-conservative native source proof. The continuation branch adds the native v6
-producer. RM2 is not closed until broad qualification passes.
+conservative native source proof. PR #146 merged the native v6 producer at
+`8e0c118` before qualification was complete. Local Windows and WSL qualification
+and the clean hosted Ubuntu/Windows full workflow have since passed on that
+unchanged code tree. The bounded RM2 implementation is qualified.
 The [RM1 contract](LOCAL_BORROW_CONTRACT.md) remains authoritative outside
 this bounded `if` shape.
 
@@ -39,9 +41,9 @@ this bounded `if` shape.
   212-test reference corpus and 23 same-source convergence tests, 2m27s);
   focused Python execution, source-artifact, and compatibility
   tests pass (51 tests); the RM2 checker/HIR/MIR contract tests pass (24 tests).
-  Subsystem, self-hosting, full Windows, and Linux gates remain unverified on
-  this continuation branch. The existing native v4 public artifact entry test
-  also passes (one test).
+  At this checkpoint, subsystem, self-hosting, full Windows, and Linux gates
+  remained unverified on the continuation branch. The existing native v4
+  public artifact entry test also passed (one test).
 - An isolated comparison built the merged PR #145 compiler and the continuation
   compiler from their respective source trees. The same Alpha.2 v4 request
   produced byte-identical transport (SHA-256
@@ -49,6 +51,37 @@ this bounded `if` shape.
   a straight-line RM1 v5 request was also byte-identical (SHA-256
   `c0a8baa7ee37a2ee757b6e58b478f4b4336ca753fda8e27e70ef93807f428879`).
   The external log is `D:\Temp\merit-tests\rm2-legacy-byte-compare.log`.
+
+## Post-merge qualification (2026-12-16)
+
+All local results below used the unchanged RM2 code at merge commit `8e0c118`.
+The logs are outside the repository under `D:\Temp\merit-tests`.
+
+| Gate | Platform and command | Result | External log |
+| --- | --- | --- | --- |
+| Subsystem | Windows, `.venv\Scripts\python.exe scripts\gate.py subsystem --durations 50` | 1,004 passed; 2h35m50s | `rm2-subsystem-main-8e0c118.log` |
+| Self-hosting | Windows, `.venv\Scripts\python.exe scripts\gate.py self-hosting` | Fresh stages and 10/10 acceptance projects passed; 13m33s | `rm2-self-hosting-main-8e0c118.log` |
+| Full | Windows, `.venv\Scripts\python.exe scripts\gate.py full --durations 50` | 1,922 pytest tests, 11 M7 tests, and 10/10 acceptance projects passed; 3h41m11s | `rm2-full-main-8e0c118-corrected-env.log` |
+| Fast | WSL Ubuntu, `PYTEST_ADDOPTS=--capture=sys .venv-wsl/bin/python scripts/gate.py fast` | 107 passed; 11.87s | `rm2-linux-fast-main-8e0c118-syscapture.log` |
+| Full | WSL Ubuntu, `PYTEST_ADDOPTS=--capture=sys .venv-wsl/bin/python scripts/gate.py full --durations 50` | 1,921 passed, 1 skipped; 11 M7 tests and 10/10 acceptance projects passed; 6h49m12s | `rm2-linux-full-main-8e0c118.log` |
+
+The Windows full gate's first launch omitted `.venv\Scripts` from `PATH`, so
+the modernization defect-matrix test could not find the installed `merit.exe`.
+That single test passed with the corrected environment before the full rerun.
+The WSL fast gate initially stopped before collection because pytest's default
+file-descriptor capture failed on the mounted D-drive temporary directory.
+`PYTEST_ADDOPTS=--capture=sys` allowed the fast and full gates to execute with
+the same test selection and all temporary files on D. These were launch and
+filesystem issues, not RM2 semantic failures. The WSL full run used Python
+3.14.4; Windows used Python 3.13.15.
+
+The deliberate [hosted full workflow](https://github.com/JENkt4k/merit/actions/runs/49823138260)
+completed successfully against merged `main` with Python 3.11. Ubuntu full
+pytest, four bootstrap-bundle shards, four project shards, destructor artifacts,
+full acceptance, and the aggregate Ubuntu full gate passed. Windows full
+pytest, full acceptance, and the aggregate native Windows full gate passed.
+The documentation changes in the qualification PR do not alter compiler code,
+tests, or gate selection; the hosted run validates its unchanged source tree.
 
 ## Bounded semantic-coherence check
 
@@ -61,8 +94,8 @@ this bounded `if` shape.
 | Diagnostic/unsupported flow | I04-I08 fail before artifact publication. M5402/M5403 spans and creation notes match the Python oracle where defined. Unknown calls and loops remain fail closed. General control-flow loans remain deferred. |
 
 No confirmed soundness blocker or Alpha.2 compatibility defect remains in the
-focused matrix. Broad platform qualification is still required before RM2
-closure or merge review.
+focused matrix or final qualification. RM2's bounded implementation is ready
+for manual merge review of the evidence closure.
 
 The remainder of this document records the original design proposal and its
 representation rationale. References below to "proposed" or "later" describe

@@ -150,10 +150,11 @@ general reference types, mutable stored borrows, concurrency, or a broader
 aggregate-view provenance model. A later implementation needs its own reviewed
 bounded contract and evidence plan.
 
-The [single-`if` loan proposal](docs/design/alpha3/RM2_IF_LOAN_PROPOSAL.md)
-is the next design candidate. It is not an RM2 semantic freeze or permission
-to remove current fail-closed control-flow guards. The representation audit
-found that existing HIR v2/MIR v2/native v5 readers cannot validate the
-proposed join semantics; a conditional v3/v3/v6 transition is recommended for
-review. Its minimum acceptance matrix and version contract require approval
-before implementation.
+The bounded [single-`if` loan contract and evidence](docs/design/alpha3/RM2_IF_LOAN_PROPOSAL.md)
+is implemented through PRs #145 and #146. The final code tree passed local
+Windows subsystem, self-hosting, and full gates; WSL Ubuntu full; and clean
+hosted Ubuntu/Windows full gates. The conditional HIR v3/MIR v3/native v6
+transition applies only to the proven join shape. Existing RM1 and Alpha.2
+artifacts retain their earlier versions. Wider control-flow loans and other
+resource relationships remain deferred; RM2 does not remove their fail-closed
+guards.
