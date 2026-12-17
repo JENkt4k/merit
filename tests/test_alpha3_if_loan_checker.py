@@ -43,7 +43,6 @@ def test_proven_borrowed_call_in_one_arm() -> None:
         ("if 1 { x=2; } print(r);", "M5402"),
         ("if 1 { drop(x); } print(r);", "M5402"),
         ("if 1 { print(r); x=2; }", "M5402"),
-        ("if 1 { print(r); } else { x=2; }", "M5402"),
         ("if 1 { return r; } print(r);", "M5403"),
         ("if 1 { unknown(r); } print(r);", "M3004"),
         ("if 1 { print(r); } while 1 { print(r); }", "M5403"),
@@ -53,6 +52,11 @@ def test_proven_borrowed_call_in_one_arm() -> None:
 def test_conflicts_and_unsupported_flow_fail_closed(body: str, code: str) -> None:
     with pytest.raises(CompileError, match=code):
         check("var x:i32=1; let r: borrow i32 = borrow x; " + body)
+
+
+def test_other_arm_write_after_path_entry_is_proven_by_rm3() -> None:
+    check("var x:i32=1; let r: borrow i32 = borrow x; "
+          "if 1 { print(r); } else { x=2; }")
 
 
 def test_branch_conflict_retains_creation_note() -> None:

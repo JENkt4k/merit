@@ -1101,7 +1101,7 @@ class Checker:
         if t!='Self': self.ensure_type(t,node)
     def check_function_body(self,f):
         self.ensure_type(f.return_type,f)
-        self.local_loans,self.local_statement_order=self.prove_local_loans(f)
+        self.local_loans,self.local_statement_order,self.local_path_writes=self.prove_local_loans(f)
         if f.return_mode!='value': self.check_borrowed_return(f)
         missing=set(f.requires_caps)-self.p.capabilities
         if missing:self.fail(f"M2001: function {f.name} requires undeclared capabilities: {sorted(missing)}",f)
@@ -1143,35 +1143,69 @@ class Checker:
                     if branches or self.p.node(node.condition).kind not in ('number','var'):
                         self.fail('M5403: local borrow control flow is not yet supported',statement)
                     start=len(ordered)-1
+                    arm_ranges=[]
                     for arm in (node.then_body,node.else_body):
+                        arm_start=len(ordered)
                         for nested in arm:
                             if self.p.node(nested).kind not in ('print','expr','assign','drop'):
                                 self.fail('M5403: local borrow control flow is not yet supported',nested)
                             ordered.append(nested)
-                    branches.append((start,len(ordered)-1,node))
+                        arm_ranges.append((arm_start,len(ordered)))
+                    branches.append((start,len(ordered)-1,node,arm_ranges))
         flatten(f.body)
         declarations={self.p.node(st).raw.binding_id:(index,st) for index,st in enumerate(ordered)
                       if self.p.node(st).kind=='local_borrow'}
-        if not declarations:return {},{}
+        if not declarations:return {},{},{}
         if branches:
-            branch_start,branch_end,branch=branches[0]
+            branch_start,branch_end,branch,_=branches[0]
             if (len(declarations)!=1 or not declarations or
                 next(iter(declarations.values()))[0]>=branch_start or
                 self.p.node(branch.condition).raw.binding_id in declarations):
                 self.fail('M5403: local borrow control flow is not yet supported',ordered[branch_start])
-        loans={}
+        loans={};path_writes={}
         for ref,(created,statement) in declarations.items():
             node=self.p.node(statement);origin=node.initializer.binding_id
             if origin is None or origin in declarations or origin==ref:
                 self.fail('M5401: invalid local borrow origin',node.initializer)
             uses=[index for index,st in enumerate(ordered) if index>created and ref in set(self.local_references_in(st))]
             last_use=max(uses,default=created)
-            if branches:last_use=max(last_use,branches[0][1])
+            if branches:
+                _,branch_end,branch,arm_ranges=branches[0]
+                last_use=max(last_use,branch_end)
+                # Only a path whose loan cannot be used after the join may
+                # end it inside an arm. Keep the RM2 join proof for all other
+                # shapes and for branches without an explicit non-empty else.
+                if branch.else_body and not any(index>branch_end for index in uses):
+                    for arm_start,arm_stop in arm_ranges:
+                        arm_last=max((index for index in uses
+                                      if arm_start<=index<arm_stop),default=arm_start-1)
+                        for index in range(arm_last+1,arm_stop):
+                            candidate=self.p.node(ordered[index])
+                            if (candidate.kind=='assign' and
+                                self.p.node(candidate.assignment_target).kind=='var' and
+                                candidate.assignment_target.binding_id==origin):
+                                path_writes[id(ordered[index])]=ref
             loans[ref]=LocalLoan(ref,origin,statement,created,last_use)
-        return loans,{id(st):index for index,st in enumerate(ordered)}
+        return loans,{id(st):index for index,st in enumerate(ordered)},path_writes
     def local_ref(self,e,env):
         node=self.p.node(e)
         return bool(node and node.kind=='var' and node.raw.binding_id in env and env[node.raw.binding_id].mode=='local_borrow')
+    def pure_copy_scalar(self,value,env):
+        node=self.p.node(value)
+        if node.kind=='number':return True
+        if node.kind=='var':
+            state=env.get(node.raw.binding_id)
+            return bool(state and state.mode=='value' and not state.moved and not state.dropped and
+                        state.type_name in INT_RANGES)
+        if node.kind=='binop':
+            return self.pure_copy_scalar(node.left,env) and self.pure_copy_scalar(node.right,env)
+        return False
+    def proven_path_scalar_write(self,st,env,loan):
+        if self.local_path_writes.get(id(st))!=loan.reference:return False
+        node=self.p.node(st);state=env.get(loan.origin)
+        return bool(state and state.mode=='value' and state.mutable and
+                    not state.moved and not state.dropped and state.type_name in INT_RANGES and
+                    self.pure_copy_scalar(node.assigned_value,env))
     def check_local_owner_effect(self,st,env):
         if not self.local_loans:return
         index=self.local_statement_order[id(st)]
@@ -1234,6 +1268,9 @@ class Checker:
         for root,site in effects:
             for loan in self.local_loans.values():
                 if loan.origin==root and loan.created_at<index<=loan.last_use:
+                    if (node.kind=='assign' and site is node.assignment_target and
+                        self.proven_path_scalar_write(st,env,loan)):
+                        continue
                     self.fail('M5402: conflicting live local loan',site,
                               (DiagnosticNote('local borrow created here',self.p.span(loan.creation)),))
     def block_definitely_returns(self,body):
