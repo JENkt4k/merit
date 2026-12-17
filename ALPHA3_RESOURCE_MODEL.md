@@ -158,3 +158,9 @@ transition applies only to the proven join shape. Existing RM1 and Alpha.2
 artifacts retain their earlier versions. Wider control-flow loans and other
 resource relationships remain deferred; RM2 does not remove their fail-closed
 guards.
+
+The [RM3 path-specific final-use proposal](docs/design/alpha3/RM3_PATH_FINAL_USE_PROPOSAL.md)
+examines direct scalar owner assignment inside one `if` arm after that path's
+last immutable local-reference use. It is a design candidate, not a semantic
+freeze or authorization to change compiler behavior. Moves, drops,
+replacement, and wider control flow require separate review.
