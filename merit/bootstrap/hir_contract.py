@@ -14,6 +14,7 @@ from typing import Iterable, Mapping, Sequence
 HIR_SCHEMA = "bootstrap-hir-v1"
 LOCAL_LOAN_HIR_SCHEMA = "bootstrap-hir-v2"
 IF_LOAN_HIR_SCHEMA = "bootstrap-hir-v3"
+PATH_LOAN_HIR_SCHEMA = "bootstrap-hir-v4"
 
 NODE_KINDS = frozenset({
     "module", "function", "parameter", "block", "let", "assign", "return",
@@ -118,6 +119,42 @@ class HirLocalLoan:
 
 
 @dataclass(frozen=True, slots=True)
+class HirPathLoanEnd:
+    """One branch-local end of an immutable loan in HIR v4."""
+
+    reference_binding_id: int
+    origin_binding_id: int
+    arm_block_id: int
+    boundary: str
+    span: SourceSpan
+    after_node_id: int | None = None
+
+    def __post_init__(self) -> None:
+        if min(self.reference_binding_id, self.origin_binding_id, self.arm_block_id) < 0:
+            raise HirContractError("path loan end IDs must be non-negative")
+        if self.boundary not in {"arm_entry", "after_instruction"}:
+            raise HirContractError("unknown path loan end boundary")
+        if (self.boundary == "arm_entry") != (self.after_node_id is None):
+            raise HirContractError("path loan end anchor does not match its boundary")
+        if self.after_node_id is not None and self.after_node_id < 0:
+            raise HirContractError("path loan end node ID must be non-negative")
+        if self.span.length == 0:
+            raise HirContractError("path loan end requires a non-empty source span")
+
+    def to_data(self) -> dict[str, object]:
+        data = {
+            "reference_binding_id": self.reference_binding_id,
+            "origin_binding_id": self.origin_binding_id,
+            "arm_block_id": self.arm_block_id,
+            "boundary": self.boundary,
+            "span": self.span.to_data(),
+        }
+        if self.after_node_id is not None:
+            data["after_node_id"] = self.after_node_id
+        return data
+
+
+@dataclass(frozen=True, slots=True)
 class HirNode:
     node_id: int
     kind: str
@@ -186,12 +223,15 @@ class HirModule:
     roots: tuple[int, ...]
     schema: str = HIR_SCHEMA
     local_loans: tuple[HirLocalLoan, ...] = ()
+    path_loan_ends: tuple[HirPathLoanEnd, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.schema not in {HIR_SCHEMA, LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA}:
+        if self.schema not in {HIR_SCHEMA, LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA, PATH_LOAN_HIR_SCHEMA}:
             raise HirContractError(f"unsupported HIR schema {self.schema!r}")
-        if bool(self.local_loans) != (self.schema in {LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA}):
+        if bool(self.local_loans) != (self.schema in {LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA, PATH_LOAN_HIR_SCHEMA}):
             raise HirContractError("versioned local-loan HIR requires loans; HIR v1 cannot contain them")
+        if bool(self.path_loan_ends) != (self.schema == PATH_LOAN_HIR_SCHEMA):
+            raise HirContractError("HIR v4 requires path ends; older HIR forbids them")
         if not self.name:
             raise HirContractError("module name must be non-empty")
         _validate_module(self)
@@ -206,6 +246,8 @@ class HirModule:
         }
         if self.local_loans:
             data["local_loans"] = [loan.to_data() for loan in self.local_loans]
+        if self.path_loan_ends:
+            data["path_loan_ends"] = [end.to_data() for end in self.path_loan_ends]
         return data
 
 
@@ -214,11 +256,11 @@ def _validate_module(module: HirModule) -> None:
         control_nodes = [node for node in module.nodes if node.kind in {"if", "while", "match"}]
         if module.schema == LOCAL_LOAN_HIR_SCHEMA and control_nodes:
             raise HirContractError("HIR v2 local loans require straight-line control flow")
-        if module.schema == IF_LOAN_HIR_SCHEMA and (
+        if module.schema in {IF_LOAN_HIR_SCHEMA, PATH_LOAN_HIR_SCHEMA} and (
             len(module.local_loans) != 1 or len(control_nodes) != 1 or control_nodes[0].kind != "if"
         ):
-            raise HirContractError("HIR v3 requires one local loan and one if join")
-        if module.schema == IF_LOAN_HIR_SCHEMA:
+            raise HirContractError("if-loan HIR requires one local loan and one if join")
+        if module.schema in {IF_LOAN_HIR_SCHEMA, PATH_LOAN_HIR_SCHEMA}:
             by_id = {node.node_id: node for node in module.nodes}
             branch = control_nodes[0]
             if (len(branch.children) != 3 or
@@ -289,6 +331,75 @@ def _validate_module(module: HirModule) -> None:
             raise HirContractError("capability scopes require at least one capability")
 
     _validate_acyclic(module.nodes)
+    if module.schema == PATH_LOAN_HIR_SCHEMA:
+        by_id = {node.node_id: node for node in module.nodes}
+        branch = next(node for node in module.nodes if node.kind == "if")
+        _validate_path_loan_ends(module, branch, by_id)
+
+
+def _validate_path_loan_ends(module: HirModule, branch: HirNode,
+                             by_id: Mapping[int, HirNode]) -> None:
+    loan = module.local_loans[0]
+    arms = (by_id[branch.children[1]], by_id[branch.children[2]])
+    if len(module.path_loan_ends) != 2:
+        raise HirContractError("HIR v4 requires exactly one path end per if arm")
+    if tuple(end.arm_block_id for end in module.path_loan_ends) != tuple(arm.node_id for arm in arms):
+        raise HirContractError("HIR v4 path ends must follow then/else arm order")
+    if any(end.reference_binding_id != loan.reference_binding_id or
+           end.origin_binding_id != loan.origin_binding_id for end in module.path_loan_ends):
+        raise HirContractError("HIR v4 path end loan identity differs")
+
+    def reads_reference(node_id: int) -> bool:
+        node = by_id[node_id]
+        return ((node.kind == "identifier" and node.binding_id == loan.reference_binding_id)
+                or any(reads_reference(child) for child in node.children))
+
+    def pure_scalar(node_id: int) -> bool:
+        node = by_id[node_id]
+        if node.type.name != "i32":
+            return False
+        if node.kind == "literal":
+            return type(node.value) is int
+        if node.kind == "identifier":
+            binding = next((item for item in module.bindings if item.binding_id == node.binding_id), None)
+            return bool(binding and binding.type.name == "i32" and binding.ownership == "value")
+        if node.kind == "binary" and node.numeric_policy in {"checked", "exact"}:
+            return len(node.children) == 2 and all(pure_scalar(child) for child in node.children)
+        return False
+
+    writes = 0
+    for arm, end in zip(arms, module.path_loan_ends):
+        uses = [index for index, statement in enumerate(arm.children)
+                if reads_reference(statement)]
+        last_use = max(uses, default=-1)
+        if last_use < 0:
+            if end.boundary != "arm_entry" or end.after_node_id is not None:
+                raise HirContractError("HIR v4 unused arm loan must end at arm entry")
+        elif end.boundary != "after_instruction" or end.after_node_id != arm.children[last_use]:
+            raise HirContractError("HIR v4 path end must follow the arm's final reference use")
+        elif end.span != by_id[end.after_node_id].span:
+            raise HirContractError("HIR v4 path end span must identify the final use statement")
+        for index, statement_id in enumerate(arm.children):
+            statement = by_id[statement_id]
+            if statement.kind == "assign" and statement.binding_id == loan.origin_binding_id:
+                if index <= last_use:
+                    raise HirContractError("HIR v4 owner write precedes path final use")
+                if len(statement.children) != 1 or not pure_scalar(statement.children[0]):
+                    raise HirContractError("HIR v4 owner write requires a pure scalar source")
+                writes += 1
+            if statement.kind in {"drop", "move"} and statement.binding_id == loan.origin_binding_id:
+                raise HirContractError("HIR v4 cannot invalidate the owner inside an arm")
+    if not writes:
+        raise HirContractError("HIR v4 requires a path-local owner write")
+    function = next((by_id[root] for root in module.roots if branch.node_id in by_id[root].children), None)
+    if function is None:
+        raise HirContractError("HIR v4 if is not in a function body")
+    branch_index = function.children.index(branch.node_id)
+    if any(reads_reference(statement) for statement in function.children[branch_index + 1:]):
+        raise HirContractError("HIR v4 reference use after path end")
+    owner = next(binding for binding in module.bindings if binding.binding_id == loan.origin_binding_id)
+    if not owner.mutable or owner.type.name != "i32" or owner.ownership != "value":
+        raise HirContractError("HIR v4 requires a mutable scalar owner")
 
 
 def _validate_acyclic(nodes: Sequence[HirNode]) -> None:
@@ -350,12 +461,15 @@ def _parse_span(data: object | None) -> SourceSpan | None:
 
 def parse_hir(data: Mapping[str, object]) -> HirModule:
     schema = data.get("schema")
-    if schema not in {HIR_SCHEMA, LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA}:
+    if schema not in {HIR_SCHEMA, LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA, PATH_LOAN_HIR_SCHEMA}:
         if schema is None:
             raise HirContractError(f"expected HIR schema {HIR_SCHEMA!r}")
         raise HirContractError(f"unsupported HIR schema {schema!r}")
-    if schema in {LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA}:
-        _require_keys(data, {"schema", "name", "bindings", "nodes", "roots", "local_loans"})
+    if schema in {LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA, PATH_LOAN_HIR_SCHEMA}:
+        allowed = {"schema", "name", "bindings", "nodes", "roots", "local_loans"}
+        if schema == PATH_LOAN_HIR_SCHEMA:
+            allowed.add("path_loan_ends")
+        _require_keys(data, allowed)
     elif "local_loans" in data:
         raise HirContractError("HIR v1 cannot contain local loan records")
     name = data.get("name")
@@ -371,7 +485,7 @@ def parse_hir(data: Mapping[str, object]) -> HirModule:
     for raw in raw_bindings:
         if not isinstance(raw, Mapping):
             raise HirContractError("binding entries must be objects")
-        if schema in {LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA}:
+        if schema in {LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA, PATH_LOAN_HIR_SCHEMA}:
             _require_keys(raw, {"id", "name", "type", "mutable", "ownership", "span"}, {"span"})
             _validate_v2_type(raw.get("type"))
         bindings.append(HirBinding(
@@ -387,7 +501,7 @@ def parse_hir(data: Mapping[str, object]) -> HirModule:
     for raw in raw_nodes:
         if not isinstance(raw, Mapping):
             raise HirContractError("node entries must be objects")
-        if schema in {LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA}:
+        if schema in {LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA, PATH_LOAN_HIR_SCHEMA}:
             _require_keys(raw, {"id", "kind", "type", "children", "span", "binding_id", "symbol", "value", "ownership", "numeric_policy", "conversion_policy", "capabilities", "generic_arguments"}, {"children", "span", "binding_id", "symbol", "value", "numeric_policy", "conversion_policy", "capabilities", "generic_arguments"})
             _validate_v2_type(raw.get("type"))
             raw_arguments = raw.get("generic_arguments", [])
@@ -423,7 +537,7 @@ def parse_hir(data: Mapping[str, object]) -> HirModule:
     if not all(isinstance(root, int) for root in raw_roots):
         raise HirContractError("roots must be integer node IDs")
     loans: list[HirLocalLoan] = []
-    if schema in {LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA}:
+    if schema in {LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA, PATH_LOAN_HIR_SCHEMA}:
         raw_loans = data.get("local_loans")
         if not isinstance(raw_loans, list) or not raw_loans:
             raise HirContractError("HIR v2 requires a non-empty local_loans list")
@@ -437,7 +551,28 @@ def parse_hir(data: Mapping[str, object]) -> HirModule:
             if span is None:
                 raise HirContractError("local loan requires a source span")
             loans.append(HirLocalLoan(raw["reference_binding_id"], raw["origin_binding_id"], span, raw["permission"]))
-    return HirModule(name, tuple(bindings), tuple(nodes), tuple(raw_roots), schema, tuple(loans))
+    path_ends: list[HirPathLoanEnd] = []
+    if schema == PATH_LOAN_HIR_SCHEMA:
+        raw_ends = data.get("path_loan_ends")
+        if not isinstance(raw_ends, list) or len(raw_ends) != 2:
+            raise HirContractError("HIR v4 requires exactly two path loan ends")
+        for raw in raw_ends:
+            if not isinstance(raw, Mapping):
+                raise HirContractError("path loan ends must be objects")
+            _require_keys(raw, {"reference_binding_id", "origin_binding_id", "arm_block_id",
+                                "boundary", "span", "after_node_id"}, {"after_node_id"})
+            ids = (raw["reference_binding_id"], raw["origin_binding_id"], raw["arm_block_id"])
+            if any(type(value) is not int for value in ids):
+                raise HirContractError("path loan end IDs must be integers")
+            after = raw.get("after_node_id")
+            if after is not None and type(after) is not int:
+                raise HirContractError("path loan end anchor must be an integer")
+            end_span = _parse_span(raw["span"])
+            if end_span is None:
+                raise HirContractError("path loan end requires a source span")
+            path_ends.append(HirPathLoanEnd(*ids, raw["boundary"], end_span, after))
+    return HirModule(name, tuple(bindings), tuple(nodes), tuple(raw_roots), schema,
+                     tuple(loans), tuple(path_ends))
 
 
 def _require_keys(data: Mapping[str, object], allowed: set[str], optional: set[str] = frozenset()) -> None:

@@ -9,7 +9,8 @@ from __future__ import annotations
 from merit.compiler import Checker, parse
 
 from .hir_contract import (
-    IF_LOAN_HIR_SCHEMA, LOCAL_LOAN_HIR_SCHEMA, HirBinding, HirLocalLoan, HirModule, HirNode,
+    IF_LOAN_HIR_SCHEMA, LOCAL_LOAN_HIR_SCHEMA, PATH_LOAN_HIR_SCHEMA,
+    HirBinding, HirLocalLoan, HirPathLoanEnd, HirModule, HirNode,
     HirType, SourceSpan,
 )
 
@@ -26,7 +27,7 @@ def lower_checked_local_borrow_source_hir(source: str, function_name: str = "mai
     source forms must wait for complete source lowering.
     """
     program = parse(source)
-    Checker(program).check()
+    checker = Checker(program).check()
     function = next((item for item in program.functions if item.name == function_name), None)
     if function is None or function.params or function.pre or function.post or function.requires_caps:
         raise LocalBorrowSourceHirError("unsupported RM1 source function contract")
@@ -34,6 +35,7 @@ def lower_checked_local_borrow_source_hir(source: str, function_name: str = "mai
         raise LocalBorrowSourceHirError("borrowed returns cannot enter local-loan HIR")
     if function.return_type != "i32":
         raise LocalBorrowSourceHirError("unsupported RM1 source return type")
+    _, _, path_writes = checker.prove_local_loans(function)
 
     line_starts = [0]
     for index, character in enumerate(source):
@@ -52,6 +54,7 @@ def lower_checked_local_borrow_source_hir(source: str, function_name: str = "mai
     binding_types: dict[int, HirType] = {}
     nodes: list[HirNode] = []
     loans: list[HirLocalLoan] = []
+    path_ends: list[HirPathLoanEnd] = []
 
     def emit(kind: str, type_: HirType, raw, **fields) -> int:
         node_id = len(nodes)
@@ -150,6 +153,40 @@ def lower_checked_local_borrow_source_hir(source: str, function_name: str = "mai
             then_block = emit("block", HirType("unit"), raw, children=then_body)
             else_body = tuple(lower_statement(statement) for statement in node.else_body)
             else_block = emit("block", HirType("unit"), raw, children=else_body)
+            if any(id(statement) in path_writes for arm in (node.then_body, node.else_body)
+                   for statement in arm):
+                if len(loans) != 1 or not node.else_body:
+                    raise LocalBorrowSourceHirError("RM3 path end requires one proven loan and two arms")
+                loan = loans[0]
+                condition_span = span(node.condition)
+                then_open = source.find("{", condition_span.start + condition_span.length)
+                if then_open < 0:
+                    raise LocalBorrowSourceHirError("RM3 then arm has no opening brace")
+                then_end = span(node.then_body[-1]).start + span(node.then_body[-1]).length if node.then_body else then_open + 1
+                then_close = source.find("}", then_end)
+                else_open = source.find("{", then_close + 1) if then_close >= 0 else -1
+                if else_open < 0:
+                    raise LocalBorrowSourceHirError("RM3 else arm has no opening brace")
+                for arm, lowered, block_id, opening in (
+                    (node.then_body, then_body, then_block, then_open),
+                    (node.else_body, else_body, else_block, else_open),
+                ):
+                    final = next((index for index in range(len(arm) - 1, -1, -1)
+                                  if loan.reference_binding_id in
+                                  {binding.serial for binding in checker.local_references_in(arm[index])
+                                   if binding is not None}), None)
+                    if final is None:
+                        path_ends.append(HirPathLoanEnd(loan.reference_binding_id,
+                                                         loan.origin_binding_id, block_id,
+                                                         "arm_entry", SourceSpan(opening, 1)))
+                    else:
+                        final_span = nodes[lowered[final]].span
+                        if final_span is None:
+                            raise LocalBorrowSourceHirError("RM3 final use has no source span")
+                        path_ends.append(HirPathLoanEnd(loan.reference_binding_id,
+                                                         loan.origin_binding_id, block_id,
+                                                         "after_instruction", final_span,
+                                                         lowered[final]))
             return emit("if", HirType("unit"), raw,
                         children=(condition, then_block, else_block))
         elif node.kind == "assign":
@@ -179,6 +216,9 @@ def lower_checked_local_borrow_source_hir(source: str, function_name: str = "mai
         raise LocalBorrowSourceHirError("source function has no local loan")
     return_type = HirType(function.return_type)
     root = emit("function", return_type, function, children=statements, symbol=function.name)
-    schema = IF_LOAN_HIR_SCHEMA if any(node.kind == "if" for node in nodes) else LOCAL_LOAN_HIR_SCHEMA
+    schema = (PATH_LOAN_HIR_SCHEMA if path_ends else
+              IF_LOAN_HIR_SCHEMA if any(node.kind == "if" for node in nodes) else
+              LOCAL_LOAN_HIR_SCHEMA)
     return HirModule(program.module, tuple(bindings), tuple(nodes), (root,),
-                     schema, tuple(sorted(loans, key=lambda item: item.reference_binding_id)))
+                     schema, tuple(sorted(loans, key=lambda item: item.reference_binding_id)),
+                     tuple(path_ends))

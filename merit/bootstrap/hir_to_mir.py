@@ -9,16 +9,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from merit.bootstrap.hir_contract import IF_LOAN_HIR_SCHEMA, LOCAL_LOAN_HIR_SCHEMA, HirModule, HirNode, HirType
+from merit.bootstrap.hir_contract import IF_LOAN_HIR_SCHEMA, LOCAL_LOAN_HIR_SCHEMA, PATH_LOAN_HIR_SCHEMA, HirModule, HirNode, HirType
 from merit.bootstrap.mir_contract import (
     IF_LOAN_MIR_SCHEMA,
     LOCAL_LOAN_MIR_SCHEMA,
+    PATH_LOAN_MIR_SCHEMA,
     MIR_SCHEMA,
     MirBlock,
     MirFunction,
     MirInstruction,
     MirLocal,
     MirLocalLoanEffect,
+    MirPathLoanEnd,
     MirModule,
     MirTerminator,
     MirType,
@@ -39,7 +41,7 @@ _SIMPLE_STATEMENT_KINDS = frozenset({
 })
 _CONTROL_KINDS = frozenset({"if", "while", "match"})
 _STATEMENT_KINDS = _SIMPLE_STATEMENT_KINDS | _CONTROL_KINDS | {"block"}
-_LOAN_HIR_SCHEMAS = frozenset({LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA})
+_LOAN_HIR_SCHEMAS = frozenset({LOCAL_LOAN_HIR_SCHEMA, IF_LOAN_HIR_SCHEMA, PATH_LOAN_HIR_SCHEMA})
 
 
 def _mir_type(type_: HirType) -> MirType:
@@ -74,6 +76,7 @@ class _FunctionLowerer:
         self.next_instruction = 0
         self.current = self._new_block()
         self.local_loan_creations: dict[int, int] = {}
+        self.local_loan_arm_blocks: dict[int, int] = {}
         self.owned_live: dict[int, bool] = {}
         self.owned_order: list[int] = []
         self.scope_depth = 0
@@ -322,6 +325,10 @@ class _FunctionLowerer:
         then_block = self._new_block()
         else_block = self._new_block()
         join_block = self._new_block()
+        if self.module.schema == PATH_LOAN_HIR_SCHEMA:
+            self.local_loan_arm_blocks[then_node.node_id] = then_block.block_id
+            if else_node is not None:
+                self.local_loan_arm_blocks[else_node.node_id] = else_block.block_id
         if self.module.schema == IF_LOAN_HIR_SCHEMA:
             self.local_loan_join_block = join_block.block_id
         self._terminate(MirTerminator(
@@ -601,7 +608,7 @@ class _FunctionLowerer:
                         loan.reference_binding_id, loan.origin_binding_id,
                         span, join_block_id=join.block_id,
                     ))
-                else:
+                elif self.module.schema != PATH_LOAN_HIR_SCHEMA:
                     loan_effects.append(MirLocalLoanEffect(
                         "end", uses[-1] if uses else creation,
                         loan.reference_binding_id, loan.origin_binding_id,
@@ -611,6 +618,22 @@ class _FunctionLowerer:
             loan_effects.sort(key=lambda effect: (
                 effect.instruction_id, {"create": 0, "use": 1, "end": 2}[effect.kind], effect.reference_binding_id,
             ))
+        path_ends: list[MirPathLoanEnd] = []
+        if self.module.schema == PATH_LOAN_HIR_SCHEMA:
+            reference = self.module.local_loans[0].reference_binding_id
+            reference_local = self.binding_locals[reference]
+            for end in self.module.path_loan_ends:
+                block_id = self.local_loan_arm_blocks.get(end.arm_block_id)
+                if block_id is None:
+                    raise HirToMirError("HIR v4 path end has no corresponding MIR arm")
+                arm = next(block for block in blocks if block.block_id == block_id)
+                uses = [instruction.instruction_id for instruction in arm.instructions
+                        if reference_local in instruction.operands]
+                instruction_id = max(uses) if uses else None
+                path_ends.append(MirPathLoanEnd(
+                    end.reference_binding_id, end.origin_binding_id, block_id,
+                    end.boundary, SourceSpan(end.span.start, end.span.length), instruction_id,
+                ))
         return MirFunction(
             self.function.symbol,
             _mir_type(self.function.type),
@@ -619,6 +642,7 @@ class _FunctionLowerer:
             0,
             self.function.capabilities,
             local_loan_effects=tuple(loan_effects),
+            path_loan_ends=tuple(path_ends),
         )
 
 
@@ -630,6 +654,7 @@ def lower_hir_to_mir(module: HirModule) -> MirModule:
         _FunctionLowerer(module, by_id[root_id]).lower()
         for root_id in module.roots
     ]
-    schema = (IF_LOAN_MIR_SCHEMA if module.schema == IF_LOAN_HIR_SCHEMA else
+    schema = (PATH_LOAN_MIR_SCHEMA if module.schema == PATH_LOAN_HIR_SCHEMA else
+              IF_LOAN_MIR_SCHEMA if module.schema == IF_LOAN_HIR_SCHEMA else
               LOCAL_LOAN_MIR_SCHEMA if module.schema == LOCAL_LOAN_HIR_SCHEMA else MIR_SCHEMA)
     return MirModule(module.name, tuple(functions), schema)

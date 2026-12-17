@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import json
 from typing import Mapping, Sequence
 
-from merit.bootstrap.representation_versions import IF_LOAN_MIR_SCHEMA, LOCAL_LOAN_MIR_SCHEMA
+from merit.bootstrap.representation_versions import IF_LOAN_MIR_SCHEMA, LOCAL_LOAN_MIR_SCHEMA, PATH_LOAN_MIR_SCHEMA
 
 MIR_SCHEMA = "bootstrap-mir-v1"
 LOCAL_LOAN_EFFECT_KINDS = frozenset({"create", "use", "end"})
@@ -272,6 +272,42 @@ class MirLocalLoanEffect:
 
 
 @dataclass(frozen=True, slots=True)
+class MirPathLoanEnd:
+    """An arm-local loan end anchored to entry or its final use in MIR v4."""
+
+    reference_binding_id: int
+    origin_binding_id: int
+    arm_block_id: int
+    boundary: str
+    span: SourceSpan
+    instruction_id: int | None = None
+
+    def __post_init__(self) -> None:
+        if min(self.reference_binding_id, self.origin_binding_id, self.arm_block_id) < 0:
+            raise MirContractError("path loan end IDs must be non-negative")
+        if self.boundary not in {"arm_entry", "after_instruction"}:
+            raise MirContractError("unknown path loan end boundary")
+        if (self.boundary == "arm_entry") != (self.instruction_id is None):
+            raise MirContractError("path loan end anchor does not match its boundary")
+        if self.instruction_id is not None and self.instruction_id < 0:
+            raise MirContractError("path loan end instruction ID must be non-negative")
+        if self.span.length == 0:
+            raise MirContractError("path loan end requires a non-empty source span")
+
+    def to_data(self) -> dict[str, object]:
+        data = {
+            "reference_binding_id": self.reference_binding_id,
+            "origin_binding_id": self.origin_binding_id,
+            "arm_block_id": self.arm_block_id,
+            "boundary": self.boundary,
+            "span": self.span.to_data(),
+        }
+        if self.instruction_id is not None:
+            data["instruction_id"] = self.instruction_id
+        return data
+
+
+@dataclass(frozen=True, slots=True)
 class MirFunction:
     name: str
     return_type: MirType
@@ -284,6 +320,7 @@ class MirFunction:
     borrowed_origin: int | None = None
     exported: bool = False
     local_loan_effects: tuple[MirLocalLoanEffect, ...] = ()
+    path_loan_ends: tuple[MirPathLoanEnd, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -318,7 +355,9 @@ class MirFunction:
             if self.return_mode == "mutable_borrow" and origin.mode != "mutable_borrow":
                 raise MirContractError("mutable borrowed returns require a mutable-borrow origin")
         _validate_function(self)
-        if any(effect.join_block_id is not None for effect in self.local_loan_effects):
+        if self.path_loan_ends:
+            _validate_path_local_loan_effects(self)
+        elif any(effect.join_block_id is not None for effect in self.local_loan_effects):
             _validate_if_join_local_loan_effects(self)
         else:
             _validate_local_loan_effects(self)
@@ -341,6 +380,8 @@ class MirFunction:
             data["exported"] = True
         if self.local_loan_effects:
             data["local_loan_effects"] = [effect.to_data() for effect in self.local_loan_effects]
+        if self.path_loan_ends:
+            data["path_loan_ends"] = [end.to_data() for end in self.path_loan_ends]
         return data
 
 
@@ -379,14 +420,16 @@ class MirModule:
     destructors: tuple[MirDestructor, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.schema not in {MIR_SCHEMA, LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA}:
+        if self.schema not in {MIR_SCHEMA, LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA, PATH_LOAN_MIR_SCHEMA}:
             raise MirContractError(f"unsupported MIR schema {self.schema!r}")
-        if bool(any(function.local_loan_effects for function in self.functions)) != (self.schema in {LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA}):
+        if bool(any(function.local_loan_effects for function in self.functions)) != (self.schema in {LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA, PATH_LOAN_MIR_SCHEMA}):
             raise MirContractError("versioned local-loan MIR requires effects; MIR v1 cannot contain them")
         has_join = any(effect.join_block_id is not None for function in self.functions
                        for effect in function.local_loan_effects)
         if has_join != (self.schema == IF_LOAN_MIR_SCHEMA):
             raise MirContractError("MIR v3 requires a join-anchored loan end; MIR v2 forbids it")
+        if bool(any(function.path_loan_ends for function in self.functions)) != (self.schema == PATH_LOAN_MIR_SCHEMA):
+            raise MirContractError("MIR v4 requires path ends; older MIR forbids them")
         if self.schema == MIR_SCHEMA and any(
             any(local.ownership == "local_reference" for local in function.locals)
             or any(instruction.ownership == "local_reference" for block in function.blocks for instruction in block.instructions)
@@ -415,6 +458,131 @@ class MirModule:
 
 def _validate_function(function: MirFunction) -> None:
     _validate_executable(function.locals, function.blocks, function.entry_block)
+
+
+def _validate_path_local_loan_effects(function: MirFunction) -> None:
+    """Prove two arm-local ends before direct scalar owner writes."""
+    if len(function.blocks) != 4 or function.entry_block != function.blocks[0].block_id:
+        raise MirContractError("MIR v4 requires one entry, two arms, and one join")
+    entry, then_arm, else_arm, join = function.blocks
+    if (entry.terminator.kind != "branch" or
+        entry.terminator.targets != (then_arm.block_id, else_arm.block_id) or
+        any(arm.terminator.kind != "jump" or arm.terminator.targets != (join.block_id,)
+            for arm in (then_arm, else_arm)) or
+        join.terminator.kind != "return" or not join.instructions):
+        raise MirContractError("MIR v4 requires both arms to reach one nonempty join")
+    references = [local for local in function.locals if local.ownership == "local_reference"]
+    if len(references) != 1 or references[0].source_binding_id is None:
+        raise MirContractError("MIR v4 requires one resolved local reference")
+    reference = references[0]
+    creates = [effect for effect in function.local_loan_effects if effect.kind == "create"]
+    uses = [effect for effect in function.local_loan_effects if effect.kind == "use"]
+    if len(creates) != 1 or any(effect.kind == "end" for effect in function.local_loan_effects):
+        raise MirContractError("MIR v4 requires one create and two separate path ends")
+    create = creates[0]
+    owners = [local for local in function.locals if local.source_binding_id == create.origin_binding_id]
+    if (len(owners) != 1 or owners[0].ownership != "value" or
+        owners[0].type.name != "i32" or not owners[0].mutable or
+        create.reference_binding_id != reference.source_binding_id):
+        raise MirContractError("MIR v4 requires one mutable scalar loan origin")
+    owner = owners[0]
+    create_instruction = next((instruction for instruction in entry.instructions
+                               if instruction.instruction_id == create.instruction_id), None)
+    if (create_instruction is None or create_instruction.kind != "borrow" or
+        create_instruction.result != reference.local_id or
+        create_instruction.operands != (owner.local_id,)):
+        raise MirContractError("MIR v4 create does not match the entry borrow")
+    if tuple(end.arm_block_id for end in function.path_loan_ends) != (then_arm.block_id, else_arm.block_id):
+        raise MirContractError("MIR v4 path ends must follow then/else arm order")
+    if any(effect.reference_binding_id != create.reference_binding_id or
+           effect.origin_binding_id != create.origin_binding_id or
+           effect.join_block_id is not None for effect in function.local_loan_effects):
+        raise MirContractError("MIR v4 loan effect identity differs")
+    if any(end.reference_binding_id != create.reference_binding_id or
+           end.origin_binding_id != create.origin_binding_id for end in function.path_loan_ends):
+        raise MirContractError("MIR v4 path end identity differs")
+    instruction_blocks = {instruction.instruction_id: block.block_id
+                          for block in function.blocks for instruction in block.instructions}
+    instructions = {instruction.instruction_id: instruction
+                    for block in function.blocks for instruction in block.instructions}
+    locals_by_id = {local.local_id: local for local in function.locals}
+
+    def pure_scalar_source(local_id: int, before: int, seen: frozenset[int] = frozenset()) -> bool:
+        local = locals_by_id.get(local_id)
+        if (local is None or local.type.name != "i32" or local.ownership != "value"
+            or local_id in seen):
+            return False
+        if local.source_binding_id is not None:
+            return True
+        definitions = [instruction for instruction in instructions.values()
+                       if instruction.result == local_id and instruction.instruction_id < before]
+        if len(definitions) != 1:
+            return False
+        definition = definitions[0]
+        if definition.kind == "const":
+            return type(definition.value) is int
+        if definition.kind in {"copy", "binary"}:
+            return bool(definition.operands and all(
+                pure_scalar_source(operand, definition.instruction_id, seen | {local_id})
+                for operand in definition.operands))
+        return False
+
+    for instruction in entry.instructions:
+        if instruction.instruction_id <= create.instruction_id:
+            continue
+        if (instruction.result == owner.local_id or
+            instruction.kind in {"drop", "move", "deallocate", "store_field", "call"}
+            and owner.local_id in instruction.operands):
+            raise MirContractError("MIR v4 owner effect before the branch is unproven")
+    recorded_uses = [effect.instruction_id for effect in uses]
+    if len(set(recorded_uses)) != len(recorded_uses):
+        raise MirContractError("MIR v4 duplicates a reference use")
+    if any(instruction_blocks.get(effect.instruction_id) not in (then_arm.block_id, else_arm.block_id)
+           or reference.local_id not in instructions[effect.instruction_id].operands for effect in uses):
+        raise MirContractError("MIR v4 use must read the reference in an arm")
+    previous = (-1, -1)
+    for effect in function.local_loan_effects:
+        key = (effect.instruction_id, {"create": 0, "use": 1}[effect.kind])
+        if key <= previous:
+            raise MirContractError("MIR v4 loan effects are not deterministically ordered")
+        previous = key
+    for block in function.blocks:
+        if reference.local_id in block.terminator.operands:
+            raise MirContractError("MIR v4 local reference escapes through a terminator")
+        for instruction in block.instructions:
+            if (reference.local_id in instruction.operands and
+                instruction.instruction_id not in recorded_uses):
+                raise MirContractError("MIR v4 reference use lacks an explicit effect")
+            if instruction.result == reference.local_id and instruction.instruction_id != create.instruction_id:
+                raise MirContractError("MIR v4 reference is overwritten")
+    writes = 0
+    for arm, end in zip((then_arm, else_arm), function.path_loan_ends):
+        arm_uses = [instruction_id for instruction_id in recorded_uses
+                    if instruction_blocks[instruction_id] == arm.block_id]
+        if arm_uses:
+            if end.boundary != "after_instruction" or end.instruction_id != max(arm_uses):
+                raise MirContractError("MIR v4 path end must follow the arm's final use")
+            if end.span != instructions[end.instruction_id].span:
+                raise MirContractError("MIR v4 path end span must identify the final use")
+        elif end.boundary != "arm_entry" or end.instruction_id is not None:
+            raise MirContractError("MIR v4 unused arm loan must end at entry")
+        for instruction in arm.instructions:
+            before_end = end.boundary == "after_instruction" and instruction.instruction_id <= end.instruction_id
+            if instruction.kind in {"drop", "move", "deallocate", "store_field"} and owner.local_id in instruction.operands:
+                raise MirContractError("MIR v4 owner invalidated inside an arm")
+            if instruction.kind == "call" and owner.local_id in instruction.operands:
+                raise MirContractError("MIR v4 owner call effect is unproven")
+            if instruction.kind == "call" and reference.local_id not in instruction.operands:
+                raise MirContractError("MIR v4 call without a proven loan use is unsupported")
+            if instruction.result == owner.local_id:
+                if (before_end or instruction.kind != "copy" or len(instruction.operands) != 1
+                    or not pure_scalar_source(instruction.operands[0], instruction.instruction_id)):
+                    raise MirContractError("MIR v4 owner write precedes path end or is not a scalar copy")
+                writes += 1
+    if not writes:
+        raise MirContractError("MIR v4 requires a path-local scalar owner write")
+    if any(reference.local_id in instruction.operands for instruction in join.instructions):
+        raise MirContractError("MIR v4 reference use after path end")
 
 
 def _validate_if_join_local_loan_effects(function: MirFunction) -> None:
@@ -844,9 +1012,9 @@ def _parse_executable(
 
 def parse_mir(data: Mapping[str, object]) -> MirModule:
     schema = data.get("schema")
-    if schema not in {MIR_SCHEMA, LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA}:
+    if schema not in {MIR_SCHEMA, LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA, PATH_LOAN_MIR_SCHEMA}:
         raise MirContractError(f"expected MIR schema {MIR_SCHEMA!r}")
-    if schema in {LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA}:
+    if schema in {LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA, PATH_LOAN_MIR_SCHEMA}:
         _require_v2_keys(data, {"schema", "name", "functions", "destructors"}, {"destructors"})
     name = data.get("name")
     functions_data = data.get("functions")
@@ -861,8 +1029,12 @@ def parse_mir(data: Mapping[str, object]) -> MirModule:
     for raw_function in functions_data:
         if not isinstance(raw_function, Mapping):
             raise MirContractError("function entries must be objects")
-        if schema in {LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA}:
-            _require_v2_keys(raw_function, {"name", "return_type", "locals", "blocks", "entry_block", "capabilities", "parameters", "return_mode", "borrowed_origin", "exported", "local_loan_effects"}, {"parameters", "return_mode", "borrowed_origin", "exported", "local_loan_effects"})
+        if schema in {LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA, PATH_LOAN_MIR_SCHEMA}:
+            allowed = {"name", "return_type", "locals", "blocks", "entry_block", "capabilities", "parameters", "return_mode", "borrowed_origin", "exported", "local_loan_effects"}
+            if schema == PATH_LOAN_MIR_SCHEMA:
+                allowed.add("path_loan_ends")
+            _require_v2_keys(raw_function, allowed,
+                             {"parameters", "return_mode", "borrowed_origin", "exported", "local_loan_effects", "path_loan_ends"})
             _validate_v2_type(raw_function.get("return_type"))
             _validate_v2_executable(raw_function)
         elif "local_loan_effects" in raw_function:
@@ -878,14 +1050,14 @@ def parse_mir(data: Mapping[str, object]) -> MirModule:
         for raw_parameter in parameters_data:
             if not isinstance(raw_parameter, Mapping):
                 raise MirContractError("function parameter entries must be objects")
-            if schema in {LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA}:
+            if schema in {LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA, PATH_LOAN_MIR_SCHEMA}:
                 _require_v2_keys(raw_parameter, {"local", "mode"})
             parameters.append(MirParameter(
                 int(raw_parameter.get("local", -1)), str(raw_parameter.get("mode", "value"))
             ))
         raw_origin = raw_function.get("borrowed_origin")
         effects: list[MirLocalLoanEffect] = []
-        if schema in {LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA}:
+        if schema in {LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA, PATH_LOAN_MIR_SCHEMA}:
             raw_effects = raw_function.get("local_loan_effects", [])
             if not isinstance(raw_effects, list):
                 raise MirContractError("local loan effects must be a list")
@@ -907,6 +1079,30 @@ def parse_mir(data: Mapping[str, object]) -> MirModule:
                     raise MirContractError("MIR v3 join block ID must be an integer")
                 effects.append(MirLocalLoanEffect(raw_effect["kind"], *ids, span,
                                                   raw_effect["permission"], join_block))
+        path_ends: list[MirPathLoanEnd] = []
+        if schema == PATH_LOAN_MIR_SCHEMA:
+            raw_ends = raw_function.get("path_loan_ends")
+            if raw_ends is not None and (not isinstance(raw_ends, list) or len(raw_ends) != 2):
+                raise MirContractError("MIR v4 path loan ends require exactly two records")
+            if raw_ends is None:
+                raw_ends = []
+            for raw_end in raw_ends:
+                if not isinstance(raw_end, Mapping):
+                    raise MirContractError("path loan ends must be objects")
+                _require_v2_keys(raw_end, {"reference_binding_id", "origin_binding_id", "arm_block_id",
+                                           "boundary", "span", "instruction_id"}, {"instruction_id"})
+                ids = (raw_end["reference_binding_id"], raw_end["origin_binding_id"],
+                       raw_end["arm_block_id"])
+                if any(type(value) is not int for value in ids):
+                    raise MirContractError("path loan end IDs must be integers")
+                instruction_id = raw_end.get("instruction_id")
+                if instruction_id is not None and type(instruction_id) is not int:
+                    raise MirContractError("path loan end instruction ID must be an integer")
+                end_span = _parse_span(raw_end["span"])
+                if end_span is None:
+                    raise MirContractError("path loan end requires a source span")
+                path_ends.append(MirPathLoanEnd(*ids, raw_end["boundary"], end_span,
+                                                 instruction_id))
         functions.append(MirFunction(
             str(raw_function.get("name", "")), parse_mir_type(raw_function.get("return_type")),
             locals_, blocks, entry_block, tuple(capabilities), tuple(parameters),
@@ -914,12 +1110,13 @@ def parse_mir(data: Mapping[str, object]) -> MirModule:
             None if raw_origin is None else int(raw_origin),
             bool(raw_function.get("exported", False)),
             tuple(effects),
+            tuple(path_ends),
         ))
     destructors: list[MirDestructor] = []
     for raw_destructor in destructors_data:
         if not isinstance(raw_destructor, Mapping):
             raise MirContractError("destructor entries must be objects")
-        if schema in {LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA}:
+        if schema in {LOCAL_LOAN_MIR_SCHEMA, IF_LOAN_MIR_SCHEMA, PATH_LOAN_MIR_SCHEMA}:
             _require_v2_keys(raw_destructor, {"target", "locals", "blocks", "entry_block"})
             _validate_v2_type(raw_destructor.get("target"))
             _validate_v2_executable(raw_destructor)
